@@ -14,6 +14,11 @@
   "shapiro_p": 0.10748150706291226,
   "bp_p": 0.36266420210011413,
   "condition_standardized": 130.13521392581302,
-  "max_cook_molecule": "Fosamprenavir",
-  "max_cook": 19.103709652367492
+  "max_defined_cook_molecule": "Brinzolamide",
+  "max_defined_cook": 0.2724700885139128,
+  "undefined_cook_molecules": [
+    "Benzaldehyde",
+    "Bromobenzene",
+    "Fosamprenavir"
+  ]
 }

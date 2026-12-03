@@ -19,8 +19,7 @@ def csv_table(path, header, rows):
         writer.writerows(rows)
 
 
-def central_gaps(a):
-    values = np.linalg.eigvalsh(a + a.swapaxes(-1, -2))
+def central_gaps(values):
     right = values.shape[-1] // 2
     return values[..., right] - values[..., right - 1]
 
@@ -34,14 +33,21 @@ def main():
     FIGURES.mkdir(exist_ok=True)
     rng = np.random.default_rng(202612)
     stats = []
+    samples = {}
     for row, law in enumerate(("Гаусс", "Бернулли")):
         fig, axes = plt.subplots(1, 3, figsize=(11, 3.8), sharex=True)
         for col, n in enumerate((2, 4, 16)):
             shape = (COUNT, n, n)
             source = rng.normal(size=shape) if row == 0 else rng.choice([-1., 1.], size=shape)
-            gap = central_gaps(source)
+            values = np.linalg.eigvalsh(source + source.swapaxes(-1, -2))
+            gap = central_gaps(values)
             gap[np.abs(gap) < 1e-12] = 0
-            s = np.sort(gap / gap.mean())
+            scaled = gap / gap.mean()
+            key = ("gaussian" if row == 0 else "rademacher") + f"_{n}"
+            samples[f"{key}_eigenvalues"] = values
+            samples[f"{key}_gaps"] = gap
+            samples[f"{key}_normalized"] = scaled
+            s = np.sort(scaled)
             theory = wigner_cdf(s)
             k = np.arange(len(s))
             distance = max(np.max((k + 1) / COUNT - theory), np.max(theory - k / COUNT))
@@ -61,7 +67,8 @@ def main():
         plt.close(fig)
     csv_table(RESULTS / "summary.csv", ["ensemble","n","count","raw_mean","scaled_mean","p_zero","cdf_distance"], stats)
     cases = np.array(list(itertools.product([-1., 1.], repeat=4))).reshape(-1, 2, 2)
-    raw = central_gaps(cases)
+    np.savez_compressed(RESULTS / "spectra.npz", **samples)
+    raw = central_gaps(np.linalg.eigvalsh(cases + cases.swapaxes(-1, -2)))
     values, counts = np.unique(np.round(raw, 12), return_counts=True)
     assert np.array_equal(counts, [4, 8, 4])
     csv_table(RESULTS / "exact.csv", ["gap","scaled_gap","probability"], zip(values, values/raw.mean(), counts/16))

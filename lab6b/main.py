@@ -121,9 +121,12 @@ def main():
     configurations = [("GD",12)] + [(method,b) for method in ("SGD","Nesterov","Adam") for b in (1,4,8)]
     gx = np.linspace(0,2,160)
     for penalty in (0., .1):
-        fig,axes = plt.subplots(2,3,figsize=(13,7.3))
+        fig,axes = plt.subplots(4,3,figsize=(12,13))
         for col, model in enumerate(INITIAL):
-            axes[0,col].scatter(X,Y,c="black",s=18,label="Данные",zorder=3)
+            for row, batch in enumerate(batches):
+                ax = axes[row,col]
+                ax.scatter(X,Y,c="black",s=18,label="Данные",zorder=3)
+                ax.set(title=f"{labels[model]} · батч {batch}", xlabel="x", ylabel="Прогноз")
             batch_errors = {"SGD": [], "Nesterov": [], "Adam": []}
             for method,b in configurations:
                 theta,steps,history = train(model,method,b,penalty)
@@ -132,12 +135,14 @@ def main():
                     batch_errors[method].append(sse)
                 rows.append([model,method,b,penalty,EPOCHS,steps,sse,history[-1],np.linalg.norm(theta[WEIGHTS[model]]),
                              " ".join(f"{p:.10g}" for p in theta)])
-                curves.extend([model,method,b,penalty,e+1,history[e]] for e in range(0,EPOCHS,10))
+                curves.extend([model,method,b,penalty,e+1,history[e]]
+                              for e in sorted(set(range(0,EPOCHS,10)) | {EPOCHS-1}))
+                prediction = predict(model,theta,gx)[0]
+                for row in (range(len(batches)) if method=="GD" else (batches.index(b),)):
+                    axes[row,col].plot(gx,prediction,label=method)
                 if b in (4,12):
-                    axes[0,col].plot(gx,predict(model,theta,gx)[0],label=method)
-                    axes[1,col].semilogy(np.arange(1,EPOCHS+1),history,label=method)
-            axes[0,col].set(title=labels[model],xlabel="x",ylabel="Прогноз")
-            axes[1,col].set(xlabel="Эпохи",ylabel="SSE + штраф")
+                    axes[-1,col].semilogy(np.arange(1,EPOCHS+1),history,label=method)
+            axes[-1,col].set(title="GD и минибатч 4",xlabel="Эпохи",ylabel="SSE + штраф" if penalty else "SSE")
             if penalty == 0:
                 ax = batch_axes[col]
                 for method, errors in batch_errors.items():

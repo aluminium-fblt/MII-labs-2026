@@ -26,6 +26,14 @@ class JacobiTests(unittest.TestCase):
             for scale in (1e-290, 1., 1e290):
                 self.check_decomposition((raw + raw.T) * scale)
 
+    def test_matrix_from_handout(self):
+        i = np.arange(5)
+        a = 1. + 3 * (i[:, None] + i[None, :])
+        values, vectors = eigh(a, epsilon=1e-22)
+        expected = [(65-np.sqrt(6025))/2, 0, 0, 0, (65+np.sqrt(6025))/2]
+        np.testing.assert_allclose(values, expected, atol=1e-11, rtol=0)
+        self.assertLess(np.linalg.norm(a @ vectors-vectors*values), 1.1e-11)
+
     def test_contracts_and_limits(self):
         for a in ([], [[]], [[1, 2]], [[1, 2], [3, 4]], [[np.inf]], [[np.nan]], [[1j]], [[1], [1, 3]]):
             with self.assertRaises(JacobiError):
@@ -35,3 +43,15 @@ class JacobiTests(unittest.TestCase):
                 eigh([[1, 2], [2, 1]], **options)
         with self.assertRaises(JacobiError):
             eigh(np.full((2, 2), np.finfo(float).max))
+
+    def test_absolute_tolerance_counts_both_halves_and_is_strict(self):
+        a = np.array([[0., 1.], [1., 0.]])
+        values, _ = eigh(a, epsilon=3., max_rotations=0)
+        np.testing.assert_array_equal(values, [0., 0.])
+        with self.assertRaises(JacobiError):
+            eigh(a, epsilon=2., max_rotations=0)
+        values, _ = eigh(a, epsilon=2., max_rotations=1)
+        np.testing.assert_allclose(values, [-1., 1.])
+        for options in (dict(epsilon=0), dict(epsilon=np.inf), dict(rtol=.1, epsilon=.1)):
+            with self.assertRaises(JacobiError):
+                eigh(a, **options)

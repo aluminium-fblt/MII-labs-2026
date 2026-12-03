@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 RESULTS = HERE / "results"
 FIGURES = HERE / "figures"
 WIDTHS = (2, 4, 8, 16, 32)
-ETA, DELTA, LIMIT, SEED = .025, 1e-6, 12000, 41
+ETA, DELTA, LIMIT, SEED = .00015, 1e-6, 12000, 41
 
 
 def lipophilicity():
@@ -60,29 +60,33 @@ def initialize(d, h):
 
 def forward(x, params):
     w, b, v, c = params
-    hidden = np.maximum(0., x @ w + b)
-    return (hidden @ v + c).ravel(), hidden
+    preactivation = x @ w + b
+    hidden = np.maximum(0., preactivation)
+    return (hidden @ v + c).ravel(), hidden, preactivation
+
+
+def sse_gradient(x, y, params):
+    prediction, hidden, preactivation = forward(x, params)
+    residual = prediction - y
+    output_grad = 2 * residual[:, None]
+    hidden_grad = (output_grad @ params[2].T) * (preactivation >= 0)
+    grads = (x.T @ hidden_grad, hidden_grad.sum(0), hidden.T @ output_grad, output_grad.sum(0))
+    return residual @ residual, grads
 
 
 def fit(x, y, h, decay=False):
     params = initialize(x.shape[1], h)
-    w, b, v, c = params
-    trace = []
-    prev = np.inf
+    losses, norms = [], []
     for updates in range(LIMIT + 1):
-        output, hidden = forward(x, params)
-        error = (output-y)[:, None] / len(y)
-        loss = .5 * np.mean((output-y)**2)
-        trace.append(loss)
-        if abs(prev-loss) <= DELTA or updates == LIMIT:
-            return params, np.asarray(trace), abs(prev-loss) <= DELTA
-        prev = loss
+        loss, gradients = sse_gradient(x, y, params)
+        norm = np.sqrt(sum(np.vdot(g, g) for g in gradients))
+        losses.append(loss)
+        norms.append(norm)
+        if norm < DELTA or updates == LIMIT:
+            return params, losses, norms
         step = ETA / (1 + updates/1000) if decay else ETA
-        dh = (error @ v.T) * (hidden > 0)
-        w -= step * (x.T @ dh)
-        b -= step * dh.sum(0)
-        v -= step * (hidden.T @ error)
-        c -= step * error.sum(0)
+        for value, gradient in zip(params, gradients):
+            value -= step * gradient
 
 
 def scale(train, test):
@@ -98,18 +102,18 @@ def main():
     z, _ = scale(x, x)
     rows, folds, importances, predictions = [], [], [], []
     weights = {"feature_mean": x.mean(0), "feature_scale": x.std(0)}
-    fig, axes = plt.subplots(1,2,figsize=(11,4.4),sharey=True)
-    for decay, ax in zip((False, True), axes):
+    fig, axes = plt.subplots(2, 2, figsize=(11, 7), sharex=True, sharey="row")
+    for column, decay in enumerate((False, True)):
         for h in WIDTHS:
-            params, loss, converged = fit(z,y,h,decay)
-            fitted, _ = forward(z,params)
+            params, loss, norms = fit(z,y,h,decay)
+            fitted = forward(z,params)[0]
             schedule = "decreasing" if decay else "constant"
             for key, value in zip(("W1","b1","W2","b2"), params):
                 weights[f"{schedule}_{h}_{key}"] = value
             library_rmse = discrepancy = ""
             if not decay:
                 model = MLPRegressor(hidden_layer_sizes=(h,), activation="relu", solver="sgd",
-                    alpha=0., batch_size=len(x), learning_rate_init=ETA, momentum=0.,
+                    alpha=0., batch_size=len(x), learning_rate_init=2*len(x)*ETA, momentum=0.,
                     nesterovs_momentum=False, shuffle=False, max_iter=len(loss)-1,
                     n_iter_no_change=LIMIT+2, random_state=SEED)
                 with warnings.catch_warnings():
@@ -118,34 +122,39 @@ def main():
                 library = model.predict(z)
                 library_rmse = rmse(y,library)
                 discrepancy = np.max(abs(library-fitted))
-            rows.append([h,schedule,len(loss)-1,converged,loss[-1],rmse(y,fitted),library_rmse,discrepancy])
-            ax.semilogy(loss,label=str(h))
-        ax.set(title="Убывающий шаг" if decay else "Постоянный шаг", xlabel="Обновления весов")
-        ax.legend(title="Нейронов")
-    axes[0].set_ylabel("½ MSE")
+            rows.append([h,schedule,len(loss)-1,norms[-1]<DELTA,loss[-1],norms[-1],rmse(y,fitted),library_rmse,discrepancy])
+            axes[0,column].semilogy(loss,label=str(h))
+            axes[1,column].semilogy(norms,alpha=.8)
+        axes[0,column].set_title("Убывающий шаг" if decay else "Постоянный шаг")
+        axes[0,column].legend(title="Нейронов")
+        axes[1,column].axhline(DELTA,color="black",ls="--",label="Порог δ")
+        axes[1,column].set_xlabel("Обновления весов")
+        axes[1,column].legend()
+    axes[0,0].set_ylabel("Сумма квадратов ошибок")
+    axes[1,0].set_ylabel("Норма градиента")
     fig.tight_layout()
     fig.savefig(FIGURES / "training.png",dpi=145)
     plt.close(fig)
     np.savez_compressed(RESULTS / "weights.npz",**weights)
-    csv_table(RESULTS / "training.csv",["width","schedule","updates","converged","half_mse","train_rmse","sklearn_rmse","max_abs_prediction_diff"],rows)
+    csv_table(RESULTS / "training.csv",["width","schedule","updates","converged","sse","gradient_norm","train_rmse","sklearn_rmse","max_abs_prediction_diff"],rows)
     # Отложенные объекты не участвуют ни в нормировке, ни в остановке обучения.
     rng = np.random.default_rng(77)
     for fold,(tr,te) in enumerate(splits(len(y)),1):
         train, test = scale(x[tr],x[te])
         baseline = ols_predict(x[tr],y[tr],x[te])
         for h in WIDTHS:
-            params, loss, converged = fit(train,y[tr],h)
-            pred, _ = forward(test,params)
-            folds.append([fold,h,len(te),rmse(y[te],pred),rmse(y[te],baseline)])
+            params, loss, norms = fit(train,y[tr],h)
+            pred = forward(test,params)[0]
+            folds.append([fold,h,len(te),rmse(y[te],pred),rmse(y[te],baseline),len(loss)-1,norms[-1],norms[-1]<DELTA])
             predictions.extend(zip([fold]*len(te),[h]*len(te),np.asarray(names)[te],y[te],pred,baseline))
             if h == 8:
                 for j, name in enumerate(features):
                     for rep in range(20):
                         perm = test.copy()
                         perm[:,j] = rng.permutation(perm[:,j])
-                        changed, _ = forward(perm,params)
+                        changed = forward(perm,params)[0]
                         importances.append([name,fold,rep, np.mean((changed-y[te])**2-(pred-y[te])**2)])
-    csv_table(RESULTS / "folds.csv",["fold","width","n","mlp_rmse","ols_rmse"],folds)
+    csv_table(RESULTS / "folds.csv",["fold","width","n","mlp_rmse","ols_rmse","updates","gradient_norm","converged"],folds)
     csv_table(RESULTS / "predictions.csv",["fold","width","molecule","observed","mlp","ols"],predictions)
     csv_table(RESULTS / "importance.csv",["feature","mean_delta_mse"],[
         [name,np.mean([r[3] for r in importances if r[0]==name])] for name in features])

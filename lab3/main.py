@@ -72,16 +72,23 @@ def main():
         cv[te] = ols_predict(x[tr], y[tr], x[te])
         fold[te] = i
     leverage = (u ** 2).sum(axis=1)
-    cook = residual**2 * leverage / (p * variance * (1-leverage)**2)
+    # При h_ii=1 удаление строки снижает ранг. Формула Кука даёт 0/0.
+    # Уточняем ранг только для строк, попавших в окрестность единицы.
+    estimable = np.ones(n, dtype=bool)
+    for i in np.flatnonzero(np.isclose(leverage, 1., atol=1e-12, rtol=0)):
+        estimable[i] = np.linalg.matrix_rank(np.delete(a, i, axis=0)) == p
+    cook = np.full(n, np.nan)
+    cook[estimable] = residual[estimable]**2 * leverage[estimable] / (p * variance * (1-leverage[estimable])**2)
     csv_table(RESULTS / "residuals.csv", ["molecule","observed","fitted","residual","fold","out_of_fold","leverage","cook_D"],
-              zip(names, y, fitted, residual, fold, cv, leverage, cook))
+              zip(names, y, fitted, residual, fold, cv, np.clip(leverage, 0, 1), [d if ok else "" for d,ok in zip(cook,estimable)]))
     square = residual**2
     bp = n * (1 - np.sum((square - ols_predict(x, square, x))**2) / np.sum((square-square.mean())**2))
     info = dict(n=n, rank=p, df=df, sse=sse, s2=variance, s=np.sqrt(variance), R2=r2,
                 adjusted_R2=1-(1-r2)*(n-1)/df, F=f, F_p=stats.f.sf(f,p-1,df),
                 train_rmse=rmse(y,fitted), cv_rmse=rmse(y,cv), shapiro_p=stats.shapiro(residual).pvalue,
                 bp_p=stats.chi2.sf(bp,p-1), condition_standardized=np.linalg.cond(design((x-x.mean(0))/x.std(0))),
-                max_cook_molecule=names[np.argmax(cook)], max_cook=float(max(cook)))
+                max_defined_cook_molecule=names[np.nanargmax(cook)], max_defined_cook=float(np.nanmax(cook)),
+                undefined_cook_molecules=[name for name,ok in zip(names,estimable) if not ok])
     (RESULTS / "metrics.json").write_text(json.dumps(info,ensure_ascii=False,indent=2),encoding="utf8")
     fig, (a1, a2) = plt.subplots(1,2,figsize=(10,4))
     a1.scatter(fitted, residual, s=20, color="#236c84")

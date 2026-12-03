@@ -9,10 +9,11 @@ class JacobiError(ValueError):
     """Нарушение входного контракта, предела итераций или диапазона float64."""
 
 
-def eigh(matrix, *, rtol=1e-12, max_rotations=None):
+def eigh(matrix, *, rtol=None, epsilon=None, max_rotations=None):
     """Вернуть возрастающие собственные числа и ортонормированные столбцы V.
 
-    Останов: норма Фробениуса внедиагональной части <= rtol * ||A||_F.
+    epsilon задаёт S < epsilon для суммы квадратов обеих внедиагональных
+    половин матрицы. Вместо него можно задать относительный rtol (по умолчанию 1e-12).
     Исходный массив не меняется. При недостижении точности возбуждается JacobiError.
     """
     try:
@@ -27,8 +28,15 @@ def eigh(matrix, *, rtol=1e-12, max_rotations=None):
         raise JacobiError("Нужна непустая квадратная матрица.")
     if not np.isfinite(a).all() or not np.array_equal(a, a.T):
         raise JacobiError("Матрица должна быть конечной и симметричной.")
-    if isinstance(rtol, bool) or not isinstance(rtol, Real) or not 0 < rtol < 1:
-        raise JacobiError("Требуется 0 < rtol < 1.")
+    if epsilon is not None:
+        if rtol is not None:
+            raise JacobiError("Выберите либо epsilon, либо rtol.")
+        if isinstance(epsilon, bool) or not isinstance(epsilon, Real) or not 0 < epsilon <= np.finfo(float).max:
+            raise JacobiError("epsilon должно быть положительным конечным числом float64.")
+    else:
+        rtol = 1e-12 if rtol is None else rtol
+        if isinstance(rtol, bool) or not isinstance(rtol, Real) or not 0 < rtol < 1:
+            raise JacobiError("Требуется 0 < rtol < 1.")
     n = len(a)
     if max_rotations is None:
         max_rotations = 50 * n * n
@@ -39,13 +47,21 @@ def eigh(matrix, *, rtol=1e-12, max_rotations=None):
     if not np.any(a[upper]):
         order = np.argsort(a.diagonal())
         return a.diagonal()[order], vectors[:, order]
-    scale = np.abs(a).max()
+    scale = float(np.abs(a).max())
+    nonzero = np.count_nonzero(a) if epsilon is not None else None
     a /= scale
-    cutoff = rtol * np.linalg.norm(a) / math.sqrt(2)
+    if epsilon is None:
+        cutoff = rtol * np.linalg.norm(a) / math.sqrt(2)
+    else:
+        if np.count_nonzero(a) != nonzero:
+            raise JacobiError("Масштабирование теряет элементы в абсолютном режиме.")
+        cutoff = (math.sqrt(epsilon) / math.sqrt(2)) / scale
     for step in range(int(max_rotations) + 1):
         above = a[upper]
         # hypot.reduce сохраняет малые нормы, когда квадраты уже округляются в ноль.
-        if np.hypot.reduce(above, initial=0.) <= cutoff:
+        off_norm = np.hypot.reduce(above, initial=0.)
+        reached = off_norm < cutoff if epsilon is not None else off_norm <= cutoff
+        if off_norm == 0 or reached:
             order = np.argsort(a.diagonal())
             with np.errstate(over="ignore"):
                 values = a.diagonal()[order] * scale
