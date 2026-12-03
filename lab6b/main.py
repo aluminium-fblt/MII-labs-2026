@@ -103,6 +103,12 @@ def train(model, method, batch, penalty):
 def main():
     RESULTS.mkdir(exist_ok=True)
     FIGURES.mkdir(exist_ok=True)
+    # У прямой и параболы минимум той же SSE можно независимо найти методом МНК.
+    for model, degree in (("Прямая", 1), ("Парабола", 2)):
+        design = np.vander(X, degree+1)
+        coefficients = np.linalg.lstsq(design, Y, rcond=None)[0]
+        residuals = Y - design @ coefficients
+        print(f"{model}, минимум SSE по МНК: {residuals @ residuals:.8f}")
     # В отчёте показана унимодальность на этом интервале и монотонность на хвостах.
     minima = [golden(landscape,.35,.65)]
     csv_table(RESULTS / "minima.csv",["z","f"],[(z,landscape(z)) for z in minima])

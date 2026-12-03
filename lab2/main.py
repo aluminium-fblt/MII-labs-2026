@@ -51,7 +51,8 @@ def main():
             theory = wigner_cdf(s)
             k = np.arange(len(s))
             distance = max(np.max((k + 1) / COUNT - theory), np.max(theory - k / COUNT))
-            stats.append([law, n, COUNT, gap.mean(), s.mean(), np.mean(s == 0), distance])
+            stats.append([law, n, COUNT, gap.mean(), s.mean(), np.mean(s == 0), distance,
+                          np.count_nonzero(s < .1)])
             ax = axes[col]
             bins = np.arange(0, max(4.5, s.max() + .15), .12)
             ax.hist(s, bins=bins, density=True, color="#447a95", alpha=.8, label="Опыт")
@@ -65,7 +66,8 @@ def main():
         filename = "gaussian_spacing.png" if row == 0 else "rademacher_spacing.png"
         fig.savefig(FIGURES / filename, dpi=150)
         plt.close(fig)
-    csv_table(RESULTS / "summary.csv", ["ensemble","n","count","raw_mean","scaled_mean","p_zero","cdf_distance"], stats)
+    csv_table(RESULTS / "summary.csv", ["ensemble","n","count","raw_mean","scaled_mean","p_zero",
+                                        "cdf_distance","count_s_below_0.1"], stats)
     cases = np.array(list(itertools.product([-1., 1.], repeat=4))).reshape(-1, 2, 2)
     np.savez_compressed(RESULTS / "spectra.npz", **samples)
     raw = central_gaps(np.linalg.eigvalsh(cases + cases.swapaxes(-1, -2)))

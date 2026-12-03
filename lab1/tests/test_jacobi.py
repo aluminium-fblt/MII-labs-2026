@@ -38,6 +38,8 @@ class JacobiTests(unittest.TestCase):
         for a in ([], [[]], [[1, 2]], [[1, 2], [3, 4]], [[np.inf]], [[np.nan]], [[1j]], [[1], [1, 3]]):
             with self.assertRaises(JacobiError):
                 eigh(a)
+        with self.assertRaises(JacobiError):
+            eigh(np.array([[0, 2**53], [2**53+1, 0]], dtype=np.int64))
         for options in (dict(rtol=0), dict(rtol=np.nan), dict(max_rotations=-1), dict(max_rotations=0)):
             with self.assertRaises(JacobiError):
                 eigh([[1, 2], [2, 1]], **options)
@@ -50,6 +52,8 @@ class JacobiTests(unittest.TestCase):
         np.testing.assert_array_equal(values, [0., 0.])
         with self.assertRaises(JacobiError):
             eigh(a, epsilon=2., max_rotations=0)
+        values, _ = eigh(a, epsilon=np.nextafter(2., np.inf), max_rotations=0)
+        np.testing.assert_array_equal(values, [0., 0.])
         values, _ = eigh(a, epsilon=2., max_rotations=1)
         np.testing.assert_allclose(values, [-1., 1.])
         for options in (dict(epsilon=0), dict(epsilon=np.inf), dict(rtol=.1, epsilon=.1)):

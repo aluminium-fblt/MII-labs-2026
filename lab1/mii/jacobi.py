@@ -1,5 +1,6 @@
 """Вращения Якоби для симметричных матриц в арифметике float64."""
 import math
+from fractions import Fraction
 from numbers import Integral, Real
 
 import numpy as np
@@ -7,6 +8,16 @@ import numpy as np
 
 class JacobiError(ValueError):
     """Нарушение входного контракта, предела итераций или диапазона float64."""
+
+
+def _below_absolute_tolerance(above, norm, cutoff, scale, epsilon):
+    if norm == 0:
+        return True
+    # У границы округление sqrt(epsilon) может превратить строгое неравенство в равенство.
+    if not math.isclose(norm, cutoff, rel_tol=above.size * np.finfo(float).eps, abs_tol=math.ulp(0.)):
+        return norm < cutoff
+    squared_sum = sum(Fraction(float(value)) ** 2 for value in above)
+    return 2 * squared_sum * Fraction(scale) ** 2 < Fraction(epsilon)
 
 
 def eigh(matrix, *, rtol=None, epsilon=None, max_rotations=None):
@@ -20,19 +31,26 @@ def eigh(matrix, *, rtol=None, epsilon=None, max_rotations=None):
         raw = np.asarray(matrix)
         if raw.dtype.kind not in "iuf":
             raise JacobiError("Нужны действительные числа.")
+        if raw.ndim != 2 or raw.shape[0] != raw.shape[1] or not raw.size:
+            raise JacobiError("Нужна непустая квадратная матрица.")
+        if not np.array_equal(raw, raw.T):
+            raise JacobiError("Матрица должна быть симметричной.")
         with np.errstate(over="raise", invalid="raise"):
             a = raw.astype(np.float64, copy=True)
+    except JacobiError:
+        raise
     except (ValueError, OverflowError, TypeError, FloatingPointError) as exc:
         raise JacobiError("Нужна прямоугольная числовая матрица в диапазоне float64.") from exc
-    if a.ndim != 2 or a.shape[0] != a.shape[1] or not a.size:
-        raise JacobiError("Нужна непустая квадратная матрица.")
-    if not np.isfinite(a).all() or not np.array_equal(a, a.T):
-        raise JacobiError("Матрица должна быть конечной и симметричной.")
+    if not np.isfinite(a).all():
+        raise JacobiError("Элементы матрицы должны быть конечными.")
     if epsilon is not None:
         if rtol is not None:
             raise JacobiError("Выберите либо epsilon, либо rtol.")
         if isinstance(epsilon, bool) or not isinstance(epsilon, Real) or not 0 < epsilon <= np.finfo(float).max:
             raise JacobiError("epsilon должно быть положительным конечным числом float64.")
+        epsilon = float(epsilon)
+        if epsilon == 0:
+            raise JacobiError("epsilon слишком мало для float64.")
     else:
         rtol = 1e-12 if rtol is None else rtol
         if isinstance(rtol, bool) or not isinstance(rtol, Real) or not 0 < rtol < 1:
@@ -47,7 +65,9 @@ def eigh(matrix, *, rtol=None, epsilon=None, max_rotations=None):
     if not np.any(a[upper]):
         order = np.argsort(a.diagonal())
         return a.diagonal()[order], vectors[:, order]
-    scale = float(np.abs(a).max())
+    # Деление на степень двойки сохраняет мантиссу нормальных чисел.
+    _, exponent = math.frexp(float(np.abs(a).max()))
+    scale = math.ldexp(1., exponent - 1)
     nonzero = np.count_nonzero(a) if epsilon is not None else None
     a /= scale
     if epsilon is None:
@@ -60,8 +80,11 @@ def eigh(matrix, *, rtol=None, epsilon=None, max_rotations=None):
         above = a[upper]
         # hypot.reduce сохраняет малые нормы, когда квадраты уже округляются в ноль.
         off_norm = np.hypot.reduce(above, initial=0.)
-        reached = off_norm < cutoff if epsilon is not None else off_norm <= cutoff
-        if off_norm == 0 or reached:
+        if epsilon is None:
+            reached = off_norm <= cutoff
+        else:
+            reached = _below_absolute_tolerance(above, off_norm, cutoff, scale, epsilon)
+        if reached:
             order = np.argsort(a.diagonal())
             with np.errstate(over="ignore"):
                 values = a.diagonal()[order] * scale

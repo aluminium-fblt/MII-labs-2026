@@ -82,10 +82,14 @@ def main():
     csv_table(RESULTS / "residuals.csv", ["molecule","observed","fitted","residual","fold","out_of_fold","leverage","cook_D"],
               zip(names, y, fitted, residual, fold, cv, np.clip(leverage, 0, 1), [d if ok else "" for d,ok in zip(cook,estimable)]))
     square = residual**2
+    _, profile, counts = np.unique(x, axis=0, return_inverse=True, return_counts=True)
+    single = counts[profile] == 1
     bp = n * (1 - np.sum((square - ols_predict(x, square, x))**2) / np.sum((square-square.mean())**2))
     info = dict(n=n, rank=p, df=df, sse=sse, s2=variance, s=np.sqrt(variance), R2=r2,
                 adjusted_R2=1-(1-r2)*(n-1)/df, F=f, F_p=stats.f.sf(f,p-1,df),
                 train_rmse=rmse(y,fitted), cv_rmse=rmse(y,cv), shapiro_p=stats.shapiro(residual).pvalue,
+                distinct_profiles=len(counts), substances_with_unique_profile=int(single.sum()),
+                cv_rmse_unique_profiles=rmse(y[single],cv[single]),
                 bp_p=stats.chi2.sf(bp,p-1), condition_standardized=np.linalg.cond(design((x-x.mean(0))/x.std(0))),
                 max_defined_cook_molecule=names[np.nanargmax(cook)], max_defined_cook=float(np.nanmax(cook)),
                 undefined_cook_molecules=[name for name,ok in zip(names,estimable) if not ok])
