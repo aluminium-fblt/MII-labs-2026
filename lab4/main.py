@@ -15,6 +15,7 @@ RESULTS = HERE / "results"
 FIGURES = HERE / "figures"
 WIDTHS = (2, 4, 8, 16, 32)
 ETA, DELTA, LIMIT, SEED = 0.00015, 1e-6, 12000, 41
+EXTENDED_LIMIT = 24_000
 
 
 def lipophilicity():
@@ -77,19 +78,24 @@ def sse_gradient(x, y, params):
     return residual @ residual, grads
 
 
-def fit(x, y, h, decay=False):
-    params = initialize(x.shape[1], h)
+def gradient_descent(x, y, initial_params, start, stop, decay=False):
+    """Шаги с номерами от start до stop − 1. Начальные веса остаются без изменений."""
+    params = [value.copy() for value in initial_params]
     losses, norms = [], []
-    for updates in range(LIMIT + 1):
+    for updates in range(start, stop + 1):
         loss, gradients = sse_gradient(x, y, params)
         norm = np.sqrt(sum(np.vdot(g, g) for g in gradients))
         losses.append(loss)
         norms.append(norm)
-        if norm < DELTA or updates == LIMIT:
+        if norm < DELTA or updates == stop:
             return params, losses, norms
         step = ETA / (1 + updates / 1000) if decay else ETA
         for value, gradient in zip(params, gradients):
             value -= step * gradient
+
+
+def fit(x, y, h, decay=False):
+    return gradient_descent(x, y, initialize(x.shape[1], h), 0, LIMIT, decay)
 
 
 def feature_scaling(train):
@@ -102,6 +108,7 @@ def train_full_sample(x, y):
     mean, sd = feature_scaling(x)
     z = (x - mean) / sd
     rows = []
+    checkpoints = {}
     weights = {"feature_mean": mean, "feature_scale": sd}
     fig, axes = plt.subplots(2, 2, figsize=(11, 7), sharex=True, sharey="row")
     for column, decay in enumerate((False, True)):
@@ -113,6 +120,16 @@ def train_full_sample(x, y):
                 weights[f"{schedule}_{h}_{key}"] = value
             library_rmse = discrepancy = ""
             if not decay:
+                updates = len(loss) - 1
+                checkpoints[h, LIMIT] = (updates, rmse(y, fitted), norms[-1])
+                _, extended_loss, extended_norms = gradient_descent(
+                    z, y, params, updates, EXTENDED_LIMIT
+                )
+                checkpoints[h, EXTENDED_LIMIT] = (
+                    updates + len(extended_loss) - 1,
+                    np.sqrt(extended_loss[-1] / len(y)),
+                    extended_norms[-1],
+                )
                 model = MLPRegressor(
                     hidden_layer_sizes=(h,),
                     activation="relu",
@@ -174,6 +191,7 @@ def train_full_sample(x, y):
         ],
         rows,
     )
+    return checkpoints
 
 
 def cross_validate(names, features, x, y):
@@ -181,13 +199,23 @@ def cross_validate(names, features, x, y):
     folds, predictions = [], []
     error_increases = {feature: [] for feature in features}
     names = np.asarray(names)
+    held_out = {(h, limit): np.empty_like(y) for h in WIDTHS for limit in (LIMIT, EXTENDED_LIMIT)}
+    ols_held_out = np.empty_like(y)
     for fold, (tr, te) in enumerate(splits(len(y)), 1):
         mean, sd = feature_scaling(x[tr])
         train, test = (x[tr] - mean) / sd, (x[te] - mean) / sd
         baseline = ols_predict(x[tr], y[tr], x[te])
+        ols_held_out[te] = baseline
         for h in WIDTHS:
             params, loss, norms = fit(train, y[tr], h)
             pred = forward(test, params)[0]
+            updates = len(loss) - 1
+            extended_params, extended_loss, extended_norms = gradient_descent(
+                train, y[tr], params, updates, EXTENDED_LIMIT
+            )
+            extended_pred = forward(test, extended_params)[0]
+            held_out[h, LIMIT][te] = pred
+            held_out[h, EXTENDED_LIMIT][te] = extended_pred
             folds.append(
                 [
                     fold,
@@ -195,13 +223,19 @@ def cross_validate(names, features, x, y):
                     len(te),
                     rmse(y[te], pred),
                     rmse(y[te], baseline),
-                    len(loss) - 1,
+                    updates,
                     norms[-1],
                     norms[-1] < DELTA,
+                    rmse(y[te], extended_pred),
+                    updates + len(extended_loss) - 1,
+                    extended_norms[-1],
+                    extended_norms[-1] < DELTA,
                 ]
             )
             predictions.extend(
-                zip([fold] * len(te), [h] * len(te), names[te], y[te], pred, baseline)
+                zip(
+                    [fold] * len(te), [h] * len(te), names[te], y[te], pred, baseline, extended_pred
+                )
             )
             if h == 8:
                 sq_error = (pred - y[te]) ** 2
@@ -213,12 +247,25 @@ def cross_validate(names, features, x, y):
                         error_increases[name].append(np.mean((changed - y[te]) ** 2 - sq_error))
     csv_table(
         RESULTS / "folds.csv",
-        ["fold", "width", "n", "mlp_rmse", "ols_rmse", "updates", "gradient_norm", "converged"],
+        [
+            "fold",
+            "width",
+            "n",
+            "mlp_rmse",
+            "ols_rmse",
+            "updates",
+            "gradient_norm",
+            "converged",
+            "mlp_rmse_24000",
+            "updates_24000",
+            "gradient_norm_24000",
+            "converged_24000",
+        ],
         folds,
     )
     csv_table(
         RESULTS / "predictions.csv",
-        ["fold", "width", "molecule", "observed", "mlp", "ols"],
+        ["fold", "width", "molecule", "observed", "mlp", "ols", "mlp_24000"],
         predictions,
     )
     csv_table(
@@ -226,14 +273,32 @@ def cross_validate(names, features, x, y):
         ["feature", "mean_delta_mse"],
         [(feature, np.mean(values)) for feature, values in error_increases.items()],
     )
+    return {key: rmse(y, prediction) for key, prediction in held_out.items()}, rmse(y, ols_held_out)
 
 
 def main():
     RESULTS.mkdir(exist_ok=True)
     FIGURES.mkdir(exist_ok=True)
     names, features, x, y = lipophilicity()
-    train_full_sample(x, y)
-    cross_validate(names, features, x, y)
+    training = train_full_sample(x, y)
+    held_out_rmse, ols_rmse = cross_validate(names, features, x, y)
+    csv_table(
+        RESULTS / "step_comparison.csv",
+        [
+            "width",
+            "limit",
+            "full_updates",
+            "train_rmse",
+            "full_gradient_norm",
+            "out_of_fold_rmse",
+            "ols_out_of_fold_rmse",
+        ],
+        [
+            (h, limit, *training[h, limit], held_out_rmse[h, limit], ols_rmse)
+            for h in WIDTHS
+            for limit in (LIMIT, EXTENDED_LIMIT)
+        ],
+    )
 
 
 if __name__ == "__main__":
