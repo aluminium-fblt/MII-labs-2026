@@ -1,20 +1,20 @@
 """Двухслойная сеть: прямой проход, обратное распространение и пакетный GD."""
+
 import csv
-from pathlib import Path
 import warnings
+from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 from sklearn.exceptions import ConvergenceWarning
-from sklearn.neural_network import MLPRegressor
-
 from sklearn.model_selection import KFold
+from sklearn.neural_network import MLPRegressor
 
 HERE = Path(__file__).resolve().parent
 RESULTS = HERE / "results"
 FIGURES = HERE / "figures"
 WIDTHS = (2, 4, 8, 16, 32)
-ETA, DELTA, LIMIT, SEED = .00015, 1e-6, 12000, 41
+ETA, DELTA, LIMIT, SEED = 0.00015, 1e-6, 12000, 41
 
 
 def lipophilicity():
@@ -53,15 +53,18 @@ def initialize(d, h):
     rng = np.random.RandomState(SEED)
     values = []
     for fan_in, fan_out in ((d, h), (h, 1)):
-        bound = np.sqrt(6/(fan_in + fan_out))
-        values += [rng.uniform(-bound, bound, (fan_in, fan_out)), rng.uniform(-bound, bound, fan_out)]
+        bound = np.sqrt(6 / (fan_in + fan_out))
+        values += [
+            rng.uniform(-bound, bound, (fan_in, fan_out)),
+            rng.uniform(-bound, bound, fan_out),
+        ]
     return values
 
 
 def forward(x, params):
     w, b, v, c = params
     preactivation = x @ w + b
-    hidden = np.maximum(0., preactivation)
+    hidden = np.maximum(0.0, preactivation)
     return (hidden @ v + c).ravel(), hidden, preactivation
 
 
@@ -84,80 +87,153 @@ def fit(x, y, h, decay=False):
         norms.append(norm)
         if norm < DELTA or updates == LIMIT:
             return params, losses, norms
-        step = ETA / (1 + updates/1000) if decay else ETA
+        step = ETA / (1 + updates / 1000) if decay else ETA
         for value, gradient in zip(params, gradients):
             value -= step * gradient
 
 
-def scale(train, test):
+def feature_scaling(train):
     mean, sd = train.mean(0), train.std(0)
     sd[sd == 0] = 1
-    return (train-mean)/sd, (test-mean)/sd
+    return mean, sd
+
+
+def train_full_sample(x, y):
+    mean, sd = feature_scaling(x)
+    z = (x - mean) / sd
+    rows = []
+    weights = {"feature_mean": mean, "feature_scale": sd}
+    fig, axes = plt.subplots(2, 2, figsize=(11, 7), sharex=True, sharey="row")
+    for column, decay in enumerate((False, True)):
+        for h in WIDTHS:
+            params, loss, norms = fit(z, y, h, decay)
+            fitted = forward(z, params)[0]
+            schedule = "decreasing" if decay else "constant"
+            for key, value in zip(("W1", "b1", "W2", "b2"), params):
+                weights[f"{schedule}_{h}_{key}"] = value
+            library_rmse = discrepancy = ""
+            if not decay:
+                model = MLPRegressor(
+                    hidden_layer_sizes=(h,),
+                    activation="relu",
+                    solver="sgd",
+                    alpha=0.0,
+                    batch_size=len(x),
+                    learning_rate_init=2 * len(x) * ETA,
+                    momentum=0.0,
+                    nesterovs_momentum=False,
+                    shuffle=False,
+                    max_iter=len(loss) - 1,
+                    n_iter_no_change=LIMIT + 2,
+                    random_state=SEED,
+                )
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", ConvergenceWarning)
+                    model.fit(z, y)
+                library = model.predict(z)
+                library_rmse = rmse(y, library)
+                discrepancy = np.max(abs(library - fitted))
+            rows.append(
+                [
+                    h,
+                    schedule,
+                    len(loss) - 1,
+                    norms[-1] < DELTA,
+                    loss[-1],
+                    norms[-1],
+                    rmse(y, fitted),
+                    library_rmse,
+                    discrepancy,
+                ]
+            )
+            axes[0, column].semilogy(loss, label=str(h))
+            axes[1, column].semilogy(norms, label=str(h), alpha=0.8)
+        axes[0, column].set_title("Убывающий шаг" if decay else "Постоянный шаг")
+        axes[0, column].legend(title="Нейронов")
+        axes[1, column].axhline(DELTA, color="black", ls="--", label="Порог δ")
+        axes[1, column].set_xlabel("Обновления весов")
+        axes[1, column].legend(title="Нейронов", fontsize=8)
+    axes[0, 0].set_ylabel("Сумма квадратов ошибок")
+    axes[1, 0].set_ylabel("Норма градиента")
+    fig.tight_layout()
+    fig.savefig(FIGURES / "training.png", dpi=145)
+    plt.close(fig)
+    np.savez_compressed(RESULTS / "weights.npz", **weights)
+    csv_table(
+        RESULTS / "training.csv",
+        [
+            "width",
+            "schedule",
+            "updates",
+            "converged",
+            "sse",
+            "gradient_norm",
+            "train_rmse",
+            "sklearn_rmse",
+            "max_abs_prediction_diff",
+        ],
+        rows,
+    )
+
+
+def cross_validate(names, features, x, y):
+    rng = np.random.default_rng(77)
+    folds, predictions = [], []
+    error_increases = {feature: [] for feature in features}
+    names = np.asarray(names)
+    for fold, (tr, te) in enumerate(splits(len(y)), 1):
+        mean, sd = feature_scaling(x[tr])
+        train, test = (x[tr] - mean) / sd, (x[te] - mean) / sd
+        baseline = ols_predict(x[tr], y[tr], x[te])
+        for h in WIDTHS:
+            params, loss, norms = fit(train, y[tr], h)
+            pred = forward(test, params)[0]
+            folds.append(
+                [
+                    fold,
+                    h,
+                    len(te),
+                    rmse(y[te], pred),
+                    rmse(y[te], baseline),
+                    len(loss) - 1,
+                    norms[-1],
+                    norms[-1] < DELTA,
+                ]
+            )
+            predictions.extend(
+                zip([fold] * len(te), [h] * len(te), names[te], y[te], pred, baseline)
+            )
+            if h == 8:
+                sq_error = (pred - y[te]) ** 2
+                for j, name in enumerate(features):
+                    for _ in range(20):
+                        perm = test.copy()
+                        perm[:, j] = rng.permutation(perm[:, j])
+                        changed = forward(perm, params)[0]
+                        error_increases[name].append(np.mean((changed - y[te]) ** 2 - sq_error))
+    csv_table(
+        RESULTS / "folds.csv",
+        ["fold", "width", "n", "mlp_rmse", "ols_rmse", "updates", "gradient_norm", "converged"],
+        folds,
+    )
+    csv_table(
+        RESULTS / "predictions.csv",
+        ["fold", "width", "molecule", "observed", "mlp", "ols"],
+        predictions,
+    )
+    csv_table(
+        RESULTS / "importance.csv",
+        ["feature", "mean_delta_mse"],
+        [(feature, np.mean(values)) for feature, values in error_increases.items()],
+    )
 
 
 def main():
     RESULTS.mkdir(exist_ok=True)
     FIGURES.mkdir(exist_ok=True)
     names, features, x, y = lipophilicity()
-    z, _ = scale(x, x)
-    rows, folds, importances, predictions = [], [], [], []
-    weights = {"feature_mean": x.mean(0), "feature_scale": x.std(0)}
-    fig, axes = plt.subplots(2, 2, figsize=(11, 7), sharex=True, sharey="row")
-    for column, decay in enumerate((False, True)):
-        for h in WIDTHS:
-            params, loss, norms = fit(z,y,h,decay)
-            fitted = forward(z,params)[0]
-            schedule = "decreasing" if decay else "constant"
-            for key, value in zip(("W1","b1","W2","b2"), params):
-                weights[f"{schedule}_{h}_{key}"] = value
-            library_rmse = discrepancy = ""
-            if not decay:
-                model = MLPRegressor(hidden_layer_sizes=(h,), activation="relu", solver="sgd",
-                    alpha=0., batch_size=len(x), learning_rate_init=2*len(x)*ETA, momentum=0.,
-                    nesterovs_momentum=False, shuffle=False, max_iter=len(loss)-1,
-                    n_iter_no_change=LIMIT+2, random_state=SEED)
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore", ConvergenceWarning)
-                    model.fit(z,y)
-                library = model.predict(z)
-                library_rmse = rmse(y,library)
-                discrepancy = np.max(abs(library-fitted))
-            rows.append([h,schedule,len(loss)-1,norms[-1]<DELTA,loss[-1],norms[-1],rmse(y,fitted),library_rmse,discrepancy])
-            axes[0,column].semilogy(loss,label=str(h))
-            axes[1,column].semilogy(norms,alpha=.8)
-        axes[0,column].set_title("Убывающий шаг" if decay else "Постоянный шаг")
-        axes[0,column].legend(title="Нейронов")
-        axes[1,column].axhline(DELTA,color="black",ls="--",label="Порог δ")
-        axes[1,column].set_xlabel("Обновления весов")
-        axes[1,column].legend()
-    axes[0,0].set_ylabel("Сумма квадратов ошибок")
-    axes[1,0].set_ylabel("Норма градиента")
-    fig.tight_layout()
-    fig.savefig(FIGURES / "training.png",dpi=145)
-    plt.close(fig)
-    np.savez_compressed(RESULTS / "weights.npz",**weights)
-    csv_table(RESULTS / "training.csv",["width","schedule","updates","converged","sse","gradient_norm","train_rmse","sklearn_rmse","max_abs_prediction_diff"],rows)
-    # Отложенные объекты не участвуют ни в нормировке, ни в остановке обучения.
-    rng = np.random.default_rng(77)
-    for fold,(tr,te) in enumerate(splits(len(y)),1):
-        train, test = scale(x[tr],x[te])
-        baseline = ols_predict(x[tr],y[tr],x[te])
-        for h in WIDTHS:
-            params, loss, norms = fit(train,y[tr],h)
-            pred = forward(test,params)[0]
-            folds.append([fold,h,len(te),rmse(y[te],pred),rmse(y[te],baseline),len(loss)-1,norms[-1],norms[-1]<DELTA])
-            predictions.extend(zip([fold]*len(te),[h]*len(te),np.asarray(names)[te],y[te],pred,baseline))
-            if h == 8:
-                for j, name in enumerate(features):
-                    for rep in range(20):
-                        perm = test.copy()
-                        perm[:,j] = rng.permutation(perm[:,j])
-                        changed = forward(perm,params)[0]
-                        importances.append([name,fold,rep, np.mean((changed-y[te])**2-(pred-y[te])**2)])
-    csv_table(RESULTS / "folds.csv",["fold","width","n","mlp_rmse","ols_rmse","updates","gradient_norm","converged"],folds)
-    csv_table(RESULTS / "predictions.csv",["fold","width","molecule","observed","mlp","ols"],predictions)
-    csv_table(RESULTS / "importance.csv",["feature","mean_delta_mse"],[
-        [name,np.mean([r[3] for r in importances if r[0]==name])] for name in features])
+    train_full_sample(x, y)
+    cross_validate(names, features, x, y)
 
 
 if __name__ == "__main__":

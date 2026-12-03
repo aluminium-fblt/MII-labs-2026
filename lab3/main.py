@@ -1,12 +1,12 @@
 """МНК, t-интервалы, диагностика и независимые от обучения прогнозы."""
+
 import csv
-from pathlib import Path
 import json
+from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 from scipy import stats
-
 from sklearn.model_selection import KFold
 
 HERE = Path(__file__).resolve().parent
@@ -52,7 +52,8 @@ def main():
     a = design(x)
     n, p = a.shape
     u, singular, vt = np.linalg.svd(a, full_matrices=False)
-    assert np.linalg.matrix_rank(a) == p
+    if n <= p or np.linalg.matrix_rank(a) < p:
+        raise ValueError("Для t-интервалов нужны полный ранг и положительные степени свободы.")
     beta = vt.T @ ((u.T @ y) / singular)
     fitted = a @ beta
     residual = y - fitted
@@ -60,48 +61,95 @@ def main():
     sse = residual @ residual
     variance = sse / df
     se = np.sqrt(variance * ((vt.T / singular) ** 2).sum(axis=1))
-    half = stats.t.ppf(.975, df) * se
-    r2 = 1 - sse / np.sum((y-y.mean())**2)
-    f = (r2 / (p - 1)) / ((1-r2) / df)
+    half = stats.t.ppf(0.975, df) * se
+    r2 = 1 - sse / np.sum((y - y.mean()) ** 2)
+    f = (r2 / (p - 1)) / ((1 - r2) / df)
     std_beta = beta[1:] * x.std(axis=0) / y.std()
-    csv_table(RESULTS / "coefficients.csv", ["term","estimate","std_error","ci95_low","ci95_high","std_beta","p_t"],
-              zip(["intercept", *features], beta, se, beta-half, beta+half, [0, *std_beta], 2*stats.t.sf(abs(beta/se), df)))
+    csv_table(
+        RESULTS / "coefficients.csv",
+        ["term", "estimate", "std_error", "ci95_low", "ci95_high", "std_beta", "p_t"],
+        zip(
+            ["intercept", *features],
+            beta,
+            se,
+            beta - half,
+            beta + half,
+            [None, *std_beta],
+            2 * stats.t.sf(abs(beta / se), df),
+        ),
+    )
     cv = np.empty(n)
     fold = np.empty(n, dtype=int)
     for i, (tr, te) in enumerate(splits(n), 1):
         cv[te] = ols_predict(x[tr], y[tr], x[te])
         fold[te] = i
-    leverage = (u ** 2).sum(axis=1)
+    leverage = (u**2).sum(axis=1)
     # При h_ii=1 удаление строки снижает ранг. Формула Кука даёт 0/0.
     # Уточняем ранг только для строк, попавших в окрестность единицы.
     estimable = np.ones(n, dtype=bool)
-    for i in np.flatnonzero(np.isclose(leverage, 1., atol=1e-12, rtol=0)):
+    for i in np.flatnonzero(np.isclose(leverage, 1.0, atol=1e-12, rtol=0)):
         estimable[i] = np.linalg.matrix_rank(np.delete(a, i, axis=0)) == p
     cook = np.full(n, np.nan)
-    cook[estimable] = residual[estimable]**2 * leverage[estimable] / (p * variance * (1-leverage[estimable])**2)
-    csv_table(RESULTS / "residuals.csv", ["molecule","observed","fitted","residual","fold","out_of_fold","leverage","cook_D"],
-              zip(names, y, fitted, residual, fold, cv, np.clip(leverage, 0, 1), [d if ok else "" for d,ok in zip(cook,estimable)]))
+    cook[estimable] = (
+        residual[estimable] ** 2
+        * leverage[estimable]
+        / (p * variance * (1 - leverage[estimable]) ** 2)
+    )
+    csv_table(
+        RESULTS / "residuals.csv",
+        ["molecule", "observed", "fitted", "residual", "fold", "out_of_fold", "leverage", "cook_D"],
+        zip(
+            names,
+            y,
+            fitted,
+            residual,
+            fold,
+            cv,
+            np.clip(leverage, 0, 1),
+            [d if ok else "" for d, ok in zip(cook, estimable)],
+        ),
+    )
     square = residual**2
     _, profile, counts = np.unique(x, axis=0, return_inverse=True, return_counts=True)
     single = counts[profile] == 1
-    bp = n * (1 - np.sum((square - ols_predict(x, square, x))**2) / np.sum((square-square.mean())**2))
-    info = dict(n=n, rank=p, df=df, sse=sse, s2=variance, s=np.sqrt(variance), R2=r2,
-                adjusted_R2=1-(1-r2)*(n-1)/df, F=f, F_p=stats.f.sf(f,p-1,df),
-                train_rmse=rmse(y,fitted), cv_rmse=rmse(y,cv), shapiro_p=stats.shapiro(residual).pvalue,
-                distinct_profiles=len(counts), substances_with_unique_profile=int(single.sum()),
-                cv_rmse_unique_profiles=rmse(y[single],cv[single]),
-                bp_p=stats.chi2.sf(bp,p-1), condition_standardized=np.linalg.cond(design((x-x.mean(0))/x.std(0))),
-                max_defined_cook_molecule=names[np.nanargmax(cook)], max_defined_cook=float(np.nanmax(cook)),
-                undefined_cook_molecules=[name for name,ok in zip(names,estimable) if not ok])
-    (RESULTS / "metrics.json").write_text(json.dumps(info,ensure_ascii=False,indent=2),encoding="utf8")
-    fig, (a1, a2) = plt.subplots(1,2,figsize=(10,4))
+    bp = n * (
+        1
+        - np.sum((square - ols_predict(x, square, x)) ** 2) / np.sum((square - square.mean()) ** 2)
+    )
+    info = dict(
+        n=n,
+        rank=p,
+        df=df,
+        sse=sse,
+        s2=variance,
+        s=np.sqrt(variance),
+        R2=r2,
+        adjusted_R2=1 - (1 - r2) * (n - 1) / df,
+        F=f,
+        F_p=stats.f.sf(f, p - 1, df),
+        train_rmse=rmse(y, fitted),
+        cv_rmse=rmse(y, cv),
+        shapiro_p=stats.shapiro(residual).pvalue,
+        distinct_profiles=len(counts),
+        substances_with_unique_profile=int(single.sum()),
+        cv_rmse_unique_profiles=rmse(y[single], cv[single]),
+        bp_p=stats.chi2.sf(bp, p - 1),
+        condition_standardized=np.linalg.cond(design((x - x.mean(0)) / x.std(0))),
+        max_defined_cook_molecule=names[np.nanargmax(cook)],
+        max_defined_cook=float(np.nanmax(cook)),
+        undefined_cook_molecules=[name for name, ok in zip(names, estimable) if not ok],
+    )
+    (RESULTS / "metrics.json").write_text(
+        json.dumps(info, ensure_ascii=False, indent=2) + "\n", encoding="utf8", newline="\n"
+    )
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(10, 4))
     a1.scatter(fitted, residual, s=20, color="#236c84")
-    a1.axhline(0,color="black",lw=1)
-    a1.set(xlabel="Прогноз log P",ylabel="Остаток",title="Остатки МНК")
+    a1.axhline(0, color="black", lw=1)
+    a1.set(xlabel="Прогноз log P", ylabel="Остаток", title="Остатки МНК")
     stats.probplot(residual, plot=a2)
-    a2.set(xlabel="Квантили N(0, 1)",ylabel="Выборочные квантили",title="Нормальный Q–Q график")
+    a2.set(xlabel="Квантили N(0, 1)", ylabel="Выборочные квантили", title="Нормальный Q–Q график")
     fig.tight_layout()
-    fig.savefig(FIGURES / "diagnostics.png",dpi=145)
+    fig.savefig(FIGURES / "diagnostics.png", dpi=145)
     plt.close(fig)
 
 
