@@ -1,4 +1,6 @@
 """Двухслойная сеть: прямой проход, обратное распространение и пакетный GD."""
+import csv
+from pathlib import Path
 import warnings
 
 import matplotlib.pyplot as plt
@@ -6,11 +8,44 @@ import numpy as np
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.neural_network import MLPRegressor
 
-from shared import ROOT, csv_table, lipophilicity, ols_predict, rmse, splits
+from sklearn.model_selection import KFold
 
-OUT = ROOT / "lab4"
+HERE = Path(__file__).resolve().parent
+RESULTS = HERE / "results"
+FIGURES = HERE / "figures"
 WIDTHS = (2, 4, 8, 16, 32)
 ETA, DELTA, LIMIT, SEED = .025, 1e-6, 12000, 41
+
+
+def lipophilicity():
+    with (HERE / "lipo.csv").open(encoding="utf-8-sig", newline="") as stream:
+        header, *rows = csv.reader(stream)
+    numbers = np.array([r[1:] for r in rows], dtype=float)
+    return [r[0] for r in rows], header[2:], numbers[:, 1:], numbers[:, 0]
+
+
+def splits(n):
+    return KFold(5, shuffle=True, random_state=713).split(np.arange(n))
+
+
+def design(x):
+    return np.column_stack((np.ones(len(x)), x))
+
+
+def ols_predict(train_x, train_y, test_x):
+    beta = np.linalg.lstsq(design(train_x), train_y, rcond=None)[0]
+    return design(test_x) @ beta
+
+
+def rmse(actual, fitted):
+    return float(np.sqrt(np.mean((actual - fitted) ** 2)))
+
+
+def csv_table(path, header, rows):
+    with path.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(header)
+        writer.writerows(rows)
 
 
 def initialize(d, h):
@@ -57,6 +92,8 @@ def scale(train, test):
 
 
 def main():
+    RESULTS.mkdir(exist_ok=True)
+    FIGURES.mkdir(exist_ok=True)
     names, features, x, y = lipophilicity()
     z, _ = scale(x, x)
     rows, folds, importances, predictions = [], [], [], []
@@ -87,10 +124,10 @@ def main():
         ax.legend(title="Нейронов")
     axes[0].set_ylabel("½ MSE")
     fig.tight_layout()
-    fig.savefig(OUT/"training.png",dpi=145)
+    fig.savefig(FIGURES / "training.png",dpi=145)
     plt.close(fig)
-    np.savez_compressed(OUT/"weights.npz",**weights)
-    csv_table(OUT/"training.csv",["width","schedule","updates","converged","half_mse","train_rmse","sklearn_rmse","max_abs_prediction_diff"],rows)
+    np.savez_compressed(RESULTS / "weights.npz",**weights)
+    csv_table(RESULTS / "training.csv",["width","schedule","updates","converged","half_mse","train_rmse","sklearn_rmse","max_abs_prediction_diff"],rows)
     # Отложенные объекты не участвуют ни в нормировке, ни в остановке обучения.
     rng = np.random.default_rng(77)
     for fold,(tr,te) in enumerate(splits(len(y)),1):
@@ -108,9 +145,9 @@ def main():
                         perm[:,j] = rng.permutation(perm[:,j])
                         changed, _ = forward(perm,params)
                         importances.append([name,fold,rep, np.mean((changed-y[te])**2-(pred-y[te])**2)])
-    csv_table(OUT/"folds.csv",["fold","width","n","mlp_rmse","ols_rmse"],folds)
-    csv_table(OUT/"predictions.csv",["fold","width","molecule","observed","mlp","ols"],predictions)
-    csv_table(OUT/"importance.csv",["feature","mean_delta_mse"],[
+    csv_table(RESULTS / "folds.csv",["fold","width","n","mlp_rmse","ols_rmse"],folds)
+    csv_table(RESULTS / "predictions.csv",["fold","width","molecule","observed","mlp","ols"],predictions)
+    csv_table(RESULTS / "importance.csv",["feature","mean_delta_mse"],[
         [name,np.mean([r[3] for r in importances if r[0]==name])] for name in features])
 
 

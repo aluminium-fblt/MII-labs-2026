@@ -1,16 +1,53 @@
 """МНК, t-интервалы, диагностика и независимые от обучения прогнозы."""
+import csv
+from pathlib import Path
 import json
 
 import matplotlib.pyplot as plt
 import numpy as np
 from scipy import stats
 
-from shared import ROOT, csv_table, design, lipophilicity, ols_predict, rmse, splits
+from sklearn.model_selection import KFold
 
-OUT = ROOT / "lab3"
+HERE = Path(__file__).resolve().parent
+RESULTS = HERE / "results"
+FIGURES = HERE / "figures"
+
+
+def lipophilicity():
+    with (HERE / "lipo.csv").open(encoding="utf-8-sig", newline="") as stream:
+        header, *rows = csv.reader(stream)
+    numbers = np.array([r[1:] for r in rows], dtype=float)
+    return [r[0] for r in rows], header[2:], numbers[:, 1:], numbers[:, 0]
+
+
+def splits(n):
+    return KFold(5, shuffle=True, random_state=713).split(np.arange(n))
+
+
+def design(x):
+    return np.column_stack((np.ones(len(x)), x))
+
+
+def ols_predict(train_x, train_y, test_x):
+    beta = np.linalg.lstsq(design(train_x), train_y, rcond=None)[0]
+    return design(test_x) @ beta
+
+
+def rmse(actual, fitted):
+    return float(np.sqrt(np.mean((actual - fitted) ** 2)))
+
+
+def csv_table(path, header, rows):
+    with path.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(header)
+        writer.writerows(rows)
 
 
 def main():
+    RESULTS.mkdir(exist_ok=True)
+    FIGURES.mkdir(exist_ok=True)
     names, features, x, y = lipophilicity()
     a = design(x)
     n, p = a.shape
@@ -27,7 +64,7 @@ def main():
     r2 = 1 - sse / np.sum((y-y.mean())**2)
     f = (r2 / (p - 1)) / ((1-r2) / df)
     std_beta = beta[1:] * x.std(axis=0) / y.std()
-    csv_table(OUT/"coefficients.csv", ["term","estimate","std_error","ci95_low","ci95_high","std_beta","p_t"],
+    csv_table(RESULTS / "coefficients.csv", ["term","estimate","std_error","ci95_low","ci95_high","std_beta","p_t"],
               zip(["intercept", *features], beta, se, beta-half, beta+half, [0, *std_beta], 2*stats.t.sf(abs(beta/se), df)))
     cv = np.empty(n)
     fold = np.empty(n, dtype=int)
@@ -36,7 +73,7 @@ def main():
         fold[te] = i
     leverage = (u ** 2).sum(axis=1)
     cook = residual**2 * leverage / (p * variance * (1-leverage)**2)
-    csv_table(OUT/"residuals.csv", ["molecule","observed","fitted","residual","fold","out_of_fold","leverage","cook_D"],
+    csv_table(RESULTS / "residuals.csv", ["molecule","observed","fitted","residual","fold","out_of_fold","leverage","cook_D"],
               zip(names, y, fitted, residual, fold, cv, leverage, cook))
     square = residual**2
     bp = n * (1 - np.sum((square - ols_predict(x, square, x))**2) / np.sum((square-square.mean())**2))
@@ -45,7 +82,7 @@ def main():
                 train_rmse=rmse(y,fitted), cv_rmse=rmse(y,cv), shapiro_p=stats.shapiro(residual).pvalue,
                 bp_p=stats.chi2.sf(bp,p-1), condition_standardized=np.linalg.cond(design((x-x.mean(0))/x.std(0))),
                 max_cook_molecule=names[np.argmax(cook)], max_cook=float(max(cook)))
-    (OUT/"metrics.json").write_text(json.dumps(info,ensure_ascii=False,indent=2),encoding="utf8")
+    (RESULTS / "metrics.json").write_text(json.dumps(info,ensure_ascii=False,indent=2),encoding="utf8")
     fig, (a1, a2) = plt.subplots(1,2,figsize=(10,4))
     a1.scatter(fitted, residual, s=20, color="#236c84")
     a1.axhline(0,color="black",lw=1)
@@ -53,7 +90,7 @@ def main():
     stats.probplot(residual, plot=a2)
     a2.set(xlabel="Квантили N(0, 1)",ylabel="Выборочные квантили",title="Нормальный Q–Q график")
     fig.tight_layout()
-    fig.savefig(OUT/"diagnostics.png",dpi=145)
+    fig.savefig(FIGURES / "diagnostics.png",dpi=145)
     plt.close(fig)
 
 

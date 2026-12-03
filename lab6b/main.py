@@ -1,12 +1,14 @@
 """Численные градиенты для трёх моделей; сравнение методов на одной выборке."""
+import csv
+from pathlib import Path
 import math
 
 import matplotlib.pyplot as plt
 import numpy as np
 
-from shared import ROOT, csv_table
-
-OUT = ROOT / "lab6b"
+HERE = Path(__file__).resolve().parent
+RESULTS = HERE / "results"
+FIGURES = HERE / "figures"
 X = np.array([.03,.19,.34,.46,.78,.81,1.08,1.18,1.39,1.60,1.65,1.90])
 Y = np.array([.67,.85,1.05,1.,1.40,1.50,1.30,1.54,1.55,1.68,1.73,1.60])
 INITIAL = {"line": [.2,.5], "quadratic": [-.1,.4,.5],
@@ -14,6 +16,13 @@ INITIAL = {"line": [.2,.5], "quadratic": [-.1,.4,.5],
 # Для ReLU порядок: w11,b11,w12,b12,w21,w22,b21.
 WEIGHTS = {"line":[0], "quadratic":[0,1], "relu":[0,2,4,5]}
 EPOCHS = 700
+
+
+def csv_table(path, header, rows):
+    with path.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(header)
+        writer.writerows(rows)
 
 
 def landscape(z):
@@ -92,28 +101,35 @@ def train(model, method, batch, penalty):
 
 
 def main():
+    RESULTS.mkdir(exist_ok=True)
+    FIGURES.mkdir(exist_ok=True)
     # В отчёте показана унимодальность на этом интервале и монотонность на хвостах.
     minima = [golden(landscape,.35,.65)]
-    csv_table(OUT/"minima.csv",["z","f"],[(z,landscape(z)) for z in minima])
+    csv_table(RESULTS / "minima.csv",["z","f"],[(z,landscape(z)) for z in minima])
     fig,ax = plt.subplots(figsize=(7,4))
     z = np.linspace(0,1,500)
     ax.plot(z,landscape(z))
     ax.scatter(minima,landscape(np.array(minima)),c="#ae412e")
     ax.set(xlabel="z",ylabel="f(z)",title="Минимум целевой функции")
     fig.tight_layout()
-    fig.savefig(OUT/"minima.png",dpi=140)
+    fig.savefig(FIGURES / "minima.png",dpi=140)
     plt.close(fig)
     rows, curves = [], []
     labels = {"line":"Прямая","quadratic":"Парабола","relu":"Сеть ReLU"}
+    batches = (1, 4, 8)
+    batch_figure, batch_axes = plt.subplots(1, 3, figsize=(11, 3.8))
     configurations = [("GD",12)] + [(method,b) for method in ("SGD","Nesterov","Adam") for b in (1,4,8)]
     gx = np.linspace(0,2,160)
     for penalty in (0., .1):
         fig,axes = plt.subplots(2,3,figsize=(13,7.3))
         for col, model in enumerate(INITIAL):
             axes[0,col].scatter(X,Y,c="black",s=18,label="Данные",zorder=3)
+            batch_errors = {"SGD": [], "Nesterov": [], "Adam": []}
             for method,b in configurations:
                 theta,steps,history = train(model,method,b,penalty)
                 sse = np.sum((predict(model,theta,X)[0]-Y)**2)
+                if penalty == 0 and method in batch_errors:
+                    batch_errors[method].append(sse)
                 rows.append([model,method,b,penalty,EPOCHS,steps,sse,history[-1],np.linalg.norm(theta[WEIGHTS[model]]),
                              " ".join(f"{p:.10g}" for p in theta)])
                 curves.extend([model,method,b,penalty,e+1,history[e]] for e in range(0,EPOCHS,10))
@@ -122,13 +138,23 @@ def main():
                     axes[1,col].semilogy(np.arange(1,EPOCHS+1),history,label=method)
             axes[0,col].set(title=labels[model],xlabel="x",ylabel="Прогноз")
             axes[1,col].set(xlabel="Эпохи",ylabel="SSE + штраф")
+            if penalty == 0:
+                ax = batch_axes[col]
+                for method, errors in batch_errors.items():
+                    ax.plot(batches, errors, "o-", label=method)
+                ax.set(title=labels[model], xlabel="Размер батча", ylabel="SSE после 700 эпох", xticks=batches)
+                ax.ticklabel_format(axis="y", useOffset=False)
+                ax.legend()
         for ax in axes.flat:
             ax.legend(fontsize=8)
         fig.tight_layout()
-        fig.savefig(OUT/("models_l2.png" if penalty else "models.png"),dpi=140)
+        fig.savefig(FIGURES / ("models_l2.png" if penalty else "models.png"),dpi=140)
         plt.close(fig)
-    csv_table(OUT/"training.csv",["model","method","batch","lambda","epochs","updates","sse","objective","weight_norm","parameters"],rows)
-    csv_table(OUT/"curves.csv",["model","method","batch","lambda","epoch","objective"],curves)
+    batch_figure.tight_layout()
+    batch_figure.savefig(FIGURES / "batch_sizes.png", dpi=140)
+    plt.close(batch_figure)
+    csv_table(RESULTS / "training.csv",["model","method","batch","lambda","epochs","updates","sse","objective","weight_norm","parameters"],rows)
+    csv_table(RESULTS / "curves.csv",["model","method","batch","lambda","epoch","objective"],curves)
 
 
 if __name__ == "__main__":

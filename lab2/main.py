@@ -1,13 +1,22 @@
 """Ансамбли B=A+A.T; одно центральное расстояние с каждой матрицы."""
+import csv
+from pathlib import Path
 import itertools
 
 import matplotlib.pyplot as plt
 import numpy as np
 
-from shared import ROOT, csv_table
-
-OUT = ROOT / "lab2"
+HERE = Path(__file__).resolve().parent
+RESULTS = HERE / "results"
+FIGURES = HERE / "figures"
 COUNT = 5000
+
+
+def csv_table(path, header, rows):
+    with path.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(header)
+        writer.writerows(rows)
 
 
 def central_gaps(a):
@@ -21,10 +30,12 @@ def wigner_cdf(x):
 
 
 def main():
+    RESULTS.mkdir(exist_ok=True)
+    FIGURES.mkdir(exist_ok=True)
     rng = np.random.default_rng(202612)
-    fig, axes = plt.subplots(2, 3, figsize=(12, 6.7), sharex=True)
     stats = []
     for row, law in enumerate(("Гаусс", "Бернулли")):
+        fig, axes = plt.subplots(1, 3, figsize=(11, 3.8), sharex=True)
         for col, n in enumerate((2, 4, 16)):
             shape = (COUNT, n, n)
             source = rng.normal(size=shape) if row == 0 else rng.choice([-1., 1.], size=shape)
@@ -35,7 +46,7 @@ def main():
             k = np.arange(len(s))
             distance = max(np.max((k + 1) / COUNT - theory), np.max(theory - k / COUNT))
             stats.append([law, n, COUNT, gap.mean(), s.mean(), np.mean(s == 0), distance])
-            ax = axes[row, col]
+            ax = axes[col]
             bins = np.arange(0, max(4.5, s.max() + .15), .12)
             ax.hist(s, bins=bins, density=True, color="#447a95", alpha=.8, label="Опыт")
             grid = np.linspace(0, 4.5, 400)
@@ -44,15 +55,16 @@ def main():
             if col == 0:
                 ax.set_ylabel("Плотность")
             ax.legend()
-    fig.tight_layout()
-    fig.savefig(OUT / "spacing.png", dpi=150)
-    plt.close(fig)
-    csv_table(OUT / "summary.csv", ["ensemble","n","count","raw_mean","scaled_mean","p_zero","cdf_distance"], stats)
+        fig.tight_layout()
+        filename = "gaussian_spacing.png" if row == 0 else "rademacher_spacing.png"
+        fig.savefig(FIGURES / filename, dpi=150)
+        plt.close(fig)
+    csv_table(RESULTS / "summary.csv", ["ensemble","n","count","raw_mean","scaled_mean","p_zero","cdf_distance"], stats)
     cases = np.array(list(itertools.product([-1., 1.], repeat=4))).reshape(-1, 2, 2)
     raw = central_gaps(cases)
     values, counts = np.unique(np.round(raw, 12), return_counts=True)
     assert np.array_equal(counts, [4, 8, 4])
-    csv_table(OUT / "exact.csv", ["gap","scaled_gap","probability"], zip(values, values/raw.mean(), counts/16))
+    csv_table(RESULTS / "exact.csv", ["gap","scaled_gap","probability"], zip(values, values/raw.mean(), counts/16))
 
 
 if __name__ == "__main__":

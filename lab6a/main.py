@@ -1,11 +1,19 @@
 """Якобиан softmax с защитой от потери значимости и проверка Sa(XP)."""
+import csv
+from pathlib import Path
 from decimal import Decimal, localcontext
 
 import numpy as np
 
-from shared import ROOT, csv_table
+HERE = Path(__file__).resolve().parent
+RESULTS = HERE / "results"
 
-OUT = ROOT / "lab6a"
+
+def csv_table(path, header, rows):
+    with path.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(header)
+        writer.writerows(rows)
 
 
 def softmax_columns(scores):
@@ -19,6 +27,7 @@ def attention(x, weights, biases):
 
 
 def main():
+    RESULTS.mkdir(exist_ok=True)
     with localcontext() as ctx:
         ctx.prec = 115
         z = [Decimal(a) for a in (-3,1,100,5,-1)]
@@ -26,7 +35,7 @@ def main():
         probs = [v/sum(exp) for v in exp]
         jac = [[a*(Decimal(i==j)-b) for j,b in enumerate(probs)] for i,a in enumerate(probs)]
         assert all(abs(sum(row)) < Decimal("1e-110") for row in jac)
-        csv_table(OUT/"jacobian.csv",["i/j",1,2,3,4,5],[[i+1, *[f"{a:.12E}" for a in row]] for i,row in enumerate(jac)])
+        csv_table(RESULTS / "jacobian.csv",["i/j",1,2,3,4,5],[[i+1, *[f"{a:.12E}" for a in row]] for i,row in enumerate(jac)])
     rng = np.random.default_rng(16)
     d, n = 4, 7
     x = rng.normal(size=(d,n))
