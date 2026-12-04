@@ -276,6 +276,49 @@ def cross_validate(names, features, x, y):
     return {key: rmse(y, prediction) for key, prediction in held_out.items()}, rmse(y, ols_held_out)
 
 
+def plot_step_comparison(train_rmse, held_out_rmse, ols_rmse):
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4.8), sharex=True, sharey=True)
+    positions = np.arange(len(WIDTHS))
+    for ax, errors, title in zip(
+        axes, (train_rmse, held_out_rmse), ("На обучении", "На отложенных веществах")
+    ):
+        for limit, offset, color in ((LIMIT, -0.18, "#216879"), (EXTENDED_LIMIT, 0.18, "#AD502D")):
+            values = [errors[h, limit] for h in WIDTHS]
+            bars = ax.barh(
+                positions + offset,
+                values,
+                height=0.31,
+                color=color,
+                label=f"{limit:,} шагов".replace(",", " "),
+            )
+            ax.bar_label(
+                bars, labels=[f"{v:.3f}".replace(".", ",") for v in values], padding=3, fontsize=9
+            )
+        ax.set_title(title, fontsize=13)
+        ax.set_axisbelow(True)
+        ax.grid(axis="x", alpha=0.2)
+        ax.spines[["top", "right"]].set_visible(False)
+
+    axes[0].set_yticks(positions, labels=WIDTHS)
+    axes[0].set_ylabel("Нейронов в скрытом слое")
+    axes[0].invert_yaxis()
+    axes[0].set_xlim(0, 1.15 * max(*train_rmse.values(), *held_out_rmse.values(), ols_rmse))
+    axes[0].xaxis.set_major_formatter(lambda value, _: f"{value:g}".replace(".", ","))
+    axes[1].axvline(
+        ols_rmse,
+        color="#3E4146",
+        linestyle="--",
+        linewidth=1.3,
+        label=f"МНК на отложенных веществах ({ols_rmse:.3f})".replace(".", ","),
+    )
+    handles, labels = axes[1].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="upper center", ncols=3, frameon=False)
+    fig.supxlabel("RMSE (logP)", y=0.04, fontsize=11)
+    fig.subplots_adjust(left=0.08, right=0.98, top=0.82, bottom=0.15, wspace=0.12)
+    fig.savefig(FIGURES / "step_comparison.png", dpi=160)
+    plt.close(fig)
+
+
 def main():
     RESULTS.mkdir(exist_ok=True)
     FIGURES.mkdir(exist_ok=True)
@@ -299,6 +342,8 @@ def main():
             for limit in (LIMIT, EXTENDED_LIMIT)
         ],
     )
+    train_rmse = {key: error for key, (_, error, _) in training.items()}
+    plot_step_comparison(train_rmse, held_out_rmse, ols_rmse)
 
 
 if __name__ == "__main__":
