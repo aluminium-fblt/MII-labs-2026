@@ -35,12 +35,14 @@ def _below_absolute_tolerance(above, norm, cutoff, scale, epsilon):
     return 2 * squared_sum * Fraction(scale) ** 2 < Fraction(epsilon)
 
 
-def eigh(matrix, *, rtol=None, epsilon=None, max_rotations=None):
+def eigh(matrix, *, rtol=None, epsilon=None, max_rotations=None, off_norm_history=None):
     """Вернуть возрастающие собственные числа и ортонормированные столбцы V.
 
     epsilon задаёт S < epsilon для суммы квадратов обеих внедиагональных
     половин матрицы. Вместо него можно задать относительный rtol (по умолчанию 1e-12).
     Исходный массив не меняется. При недостижении точности возбуждается JacobiError.
+    В переданный список off_norm_history записывается внедиагональная норма
+    Фробениуса исходной матрицы и каждой следующей итерации.
     """
     try:
         raw = np.asarray(matrix)
@@ -78,6 +80,8 @@ def eigh(matrix, *, rtol=None, epsilon=None, max_rotations=None):
     vectors = np.eye(n)
     upper = np.triu_indices(n, 1)
     if not np.any(a[upper]):
+        if off_norm_history is not None:
+            off_norm_history.append(0.0)
         order = np.argsort(a.diagonal())
         return a.diagonal()[order], vectors[:, order]
     # Деление на степень двойки сохраняет мантиссу нормальных чисел.
@@ -96,6 +100,8 @@ def eigh(matrix, *, rtol=None, epsilon=None, max_rotations=None):
         above = a[upper]
         # hypot.reduce сохраняет малые нормы, когда квадраты уже округляются в ноль.
         off_norm = np.hypot.reduce(above, initial=0.0)
+        if off_norm_history is not None:
+            off_norm_history.append(float(off_norm) * math.sqrt(2) * scale)
         if epsilon is None:
             reached = off_norm <= cutoff
         else:

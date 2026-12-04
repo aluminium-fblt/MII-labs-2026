@@ -29,6 +29,48 @@ def wigner_cdf(x):
     return -np.expm1(-np.pi * x**2 / 4)
 
 
+def exact_central_ties_4x4():
+    bits = (np.arange(2**16, dtype=np.int64)[:, None] >> np.arange(16)) & 1
+    a = (2 * bits - 1).reshape(-1, 4, 4)
+    c = (a + a.swapaxes(1, 2)) // 2
+    # Коэффициенты det(xI - C) по тождествам Ньютона. Все операции целочисленные.
+    c2 = c @ c
+    t1 = np.trace(c, axis1=1, axis2=2)
+    t2 = (c * c).sum(axis=(1, 2))
+    t3 = (c * c2).sum(axis=(1, 2))
+    t4 = (c2 * c2).sum(axis=(1, 2))
+    e2 = (t1**2 - t2) // 2
+    e3 = (e2 * t1 - t1 * t2 + t3) // 3
+    e4 = (e3 * t1 - e2 * t2 + t1 * t3 - t4) // 4
+    central = np.zeros(len(c), dtype=bool)
+    for k in range(-4, 5):
+        p = (((k - t1) * k + e2) * k - e3) * k + e4
+        dp = ((4 * k - 3 * t1) * k + 2 * e2) * k - e3
+        half_ddp = 6 * k**2 - 3 * t1 * k + e2
+        central |= (p == 0) & (dp == 0) & (half_ddp <= 0)
+    return np.count_nonzero(central), len(c)
+
+
+def compare_ties_4x4(sample_gaps):
+    observed = np.count_nonzero(np.abs(sample_gaps) < 1e-12)
+    exact, total = exact_central_ties_4x4()
+    rows = [("sample", observed, len(sample_gaps)), ("enumeration", exact, total)]
+    csv_table(
+        RESULTS / "central_ties_4x4.csv",
+        ["method", "central_ties", "matrices", "fraction"],
+        [(label, ties, n, ties / n) for label, ties, n in rows],
+    )
+    fig, ax = plt.subplots(figsize=(6, 3.8), layout="constrained")
+    shares = [100 * ties / n for _, ties, n in rows]
+    bars = ax.bar(
+        ["Случайная выборка", "Полный перебор"], shares, width=0.52, color=["#477d95", "#cf7647"]
+    )
+    ax.bar_label(bars, labels=[f"{v:.2f} %".replace(".", ",") for v in shares], padding=4)
+    ax.set(ylabel="Доля совпавших центральных уровней, %", ylim=(0, max(shares) * 1.16))
+    fig.savefig(FIGURES / "central_ties_4x4.png", dpi=150)
+    plt.close(fig)
+
+
 def main():
     RESULTS.mkdir(exist_ok=True)
     FIGURES.mkdir(exist_ok=True)
@@ -101,6 +143,7 @@ def main():
         stats,
     )
     np.savez_compressed(RESULTS / "spectra.npz", **samples)
+    compare_ties_4x4(samples["rademacher_4_gaps"])
     cases = np.array(list(itertools.product((-1, 1), repeat=4))).reshape(-1, 2, 2)
     symmetric = cases + cases.swapaxes(-1, -2)
     # Для симметричной матрицы 2 × 2 квадрат расстояния равен дискриминанту.

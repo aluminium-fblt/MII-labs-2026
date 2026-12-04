@@ -85,6 +85,11 @@ def gradient(model, theta, indices, penalty):
     return (plus - minus) / (2 * h)
 
 
+def epoch_batches(order, size):
+    for start in range(0, len(order), size):
+        yield order[start : start + size]
+
+
 def train(model, method, batch, penalty):
     if method not in ("GD", "SGD", "Nesterov", "Adam"):
         raise ValueError(f"Неизвестный метод: {method}")
@@ -103,10 +108,10 @@ def train(model, method, batch, penalty):
         eta = 0.012 if method == "Adam" else 0.006
         if method != "GD":
             eta /= 1 + epoch / 120
-        for start in range(0, len(X), batch):
+        for indices in epoch_batches(order, batch):
             steps += 1
             lookahead = theta - eta * 0.9 * m if method == "Nesterov" else theta
-            g = gradient(model, lookahead, order[start : start + batch], penalty)
+            g = gradient(model, lookahead, indices, penalty)
             if method == "Adam":
                 m = 0.9 * m + 0.1 * g
                 v = 0.999 * v + 0.001 * g * g
@@ -229,11 +234,62 @@ def compare_optimizers():
     )
 
 
+def compare_equal_updates():
+    budget = 1400
+    design = np.vander(X, 3)
+    least_squares = np.linalg.lstsq(design, Y, rcond=None)[0]
+    minimum = np.sum((design @ least_squares - Y) ** 2)
+    all_rows = np.arange(len(X))
+    curves, endpoints = [], []
+    fig, (full, tail) = plt.subplots(1, 2, figsize=(10, 4.1), layout="constrained")
+    for batch in (1, 4, 8):
+        rng = np.random.default_rng(467)
+        theta = np.array(INITIAL["quadratic"])
+        seen = updates = 0
+        history = [objective("quadratic", theta, all_rows, 0)[0]]
+        curves.append((batch, updates, seen, history[0]))
+        while updates < budget:
+            for indices in epoch_batches(rng.permutation(len(X)), batch):
+                eta = 0.006 / (1 + updates / 360)
+                theta -= eta * gradient("quadratic", theta, indices, 0)
+                updates += 1
+                seen += len(indices)
+                sse = objective("quadratic", theta, all_rows, 0)[0]
+                curves.append((batch, updates, seen, sse))
+                history.append(sse)
+                if updates == budget:
+                    break
+        endpoints.append((batch, updates, seen, history[-1], minimum, *theta))
+        full.semilogy(range(budget + 1), history, lw=1, label=f"Батч {batch}")
+        start = 3 * budget // 4
+        tail.plot(range(start, budget + 1), history[start:], lw=1, label=f"Батч {batch}")
+    for ax in (full, tail):
+        ax.axhline(minimum, color="#303030", ls="--", lw=1, label="Минимум МНК")
+        ax.set(xlabel="Число обновлений", ylabel="SSE на 12 точках")
+        ax.legend(fontsize=8)
+    full.set_title("Весь ход обучения")
+    tail.set_title("Последние 350 обновлений")
+    tail.ticklabel_format(axis="y", useOffset=False)
+    fig.savefig(FIGURES / "equal_updates.png", dpi=150)
+    plt.close(fig)
+    csv_table(
+        RESULTS / "equal_updates.csv",
+        ["batch", "updates", "observations_seen", "sse", "ols_sse", "a", "b", "c"],
+        endpoints,
+    )
+    csv_table(
+        RESULTS / "equal_updates_curves.csv",
+        ["batch", "updates", "observations_seen", "sse"],
+        curves,
+    )
+
+
 def main():
     RESULTS.mkdir(exist_ok=True)
     FIGURES.mkdir(exist_ok=True)
     minimize_landscape()
     compare_optimizers()
+    compare_equal_updates()
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@
   "F_p": 9.003969946360773e-15,
   "train_rmse": 0.6409304789272434,
   "cv_rmse": 1.0161419860645173,
+  "grouped_cv_rmse": 1.0320677061632733,
   "shapiro_p": 0.10748150706291226,
   "distinct_profiles": 78,
   "substances_with_unique_profile": 75,

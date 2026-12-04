@@ -19,6 +19,14 @@ class JacobiTests(unittest.TestCase):
         for a in ([[0]], [[0, 0], [0, 0]], np.diag([3.0, 1.0, 1.0]), [[2, -3], [-3, 2]]):
             self.check_decomposition(np.asarray(a))
 
+    def test_off_norm_history_includes_initial_and_final_states(self):
+        norms = []
+        eigh([[2, 3], [3, 2]], epsilon=1e-12, off_norm_history=norms)
+        np.testing.assert_allclose(norms, [3 * np.sqrt(2), 0])
+        diagonal = []
+        eigh([[4]], off_norm_history=diagonal)
+        self.assertEqual(diagonal, [0.0])
+
     def test_scales_and_indefinite_spectra(self):
         rng = np.random.default_rng(42)
         for n in (2, 5, 16):

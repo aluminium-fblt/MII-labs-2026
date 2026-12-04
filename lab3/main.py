@@ -7,7 +7,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 from scipy import stats
-from sklearn.model_selection import KFold
+from sklearn.model_selection import GroupKFold, KFold
 
 HERE = Path(__file__).resolve().parent
 RESULTS = HERE / "results"
@@ -45,6 +45,41 @@ def csv_table(path, header, rows):
         writer.writerows(rows)
 
 
+def cross_validate(x, y, partitions):
+    predictions = np.empty(len(y))
+    folds = np.empty(len(y), dtype=int)
+    for i, (train, test) in enumerate(partitions, 1):
+        predictions[test] = ols_predict(x[train], y[train], x[test])
+        folds[test] = i
+    return predictions, folds
+
+
+def compare_partitions(y, protocols):
+    scores = []
+    fig, axes = plt.subplots(1, 2, sharex=True, sharey=True, figsize=(9, 4.5), layout="constrained")
+    bounds = [
+        min(y.min(), *(pred.min() for _, _, pred, _ in protocols)),
+        max(y.max(), *(pred.max() for _, _, pred, _ in protocols)),
+    ]
+    for ax, (key, title, pred, fold) in zip(axes, protocols):
+        for i in np.unique(fold):
+            mask = fold == i
+            scores.append((key, i, mask.sum(), rmse(y[mask], pred[mask])))
+        pooled = rmse(y, pred)
+        scores.append((key, "all", len(y), pooled))
+        ax.plot(bounds, bounds, "--", color="#777777", linewidth=1)
+        ax.scatter(y, pred, s=22, alpha=0.76, color="#286c80")
+        ax.set(
+            title=f"{title}\nRMSE = {pooled:.3f}".replace(".", ","),
+            xlabel="Измеренный log P",
+            aspect="equal",
+        )
+    axes[0].set_ylabel("Прогноз на отложенных веществах")
+    fig.savefig(FIGURES / "grouped_cv.png", dpi=150)
+    plt.close(fig)
+    csv_table(RESULTS / "cv_by_fold.csv", ["split", "fold", "n_test", "rmse"], scores)
+
+
 def main():
     RESULTS.mkdir(exist_ok=True)
     FIGURES.mkdir(exist_ok=True)
@@ -78,11 +113,22 @@ def main():
             2 * stats.t.sf(abs(beta / se), df),
         ),
     )
-    cv = np.empty(n)
-    fold = np.empty(n, dtype=int)
-    for i, (tr, te) in enumerate(splits(n), 1):
-        cv[te] = ols_predict(x[tr], y[tr], x[te])
-        fold[te] = i
+    _, profile, counts = np.unique(x, axis=0, return_inverse=True, return_counts=True)
+    cv, fold = cross_validate(x, y, splits(n))
+    grouped = GroupKFold(n_splits=5, shuffle=True, random_state=713)
+    group_cv, group_fold = cross_validate(x, y, grouped.split(x, y, groups=profile))
+    compare_partitions(
+        y,
+        [
+            ("molecule", "По веществам", cv, fold),
+            ("profile", "По наборам дескрипторов", group_cv, group_fold),
+        ],
+    )
+    csv_table(
+        RESULTS / "grouped_cv.csv",
+        ["molecule", "profile", "observed", "fold", "prediction", "group_fold", "group_prediction"],
+        zip(names, profile, y, fold, cv, group_fold, group_cv),
+    )
     leverage = (u**2).sum(axis=1)
     # При h_ii=1 удаление строки снижает ранг. Формула Кука даёт 0/0.
     # Уточняем ранг только для строк, попавших в окрестность единицы.
@@ -110,7 +156,6 @@ def main():
         ),
     )
     square = residual**2
-    _, profile, counts = np.unique(x, axis=0, return_inverse=True, return_counts=True)
     single = counts[profile] == 1
     bp = n * (
         1
@@ -129,6 +174,7 @@ def main():
         F_p=stats.f.sf(f, p - 1, df),
         train_rmse=rmse(y, fitted),
         cv_rmse=rmse(y, cv),
+        grouped_cv_rmse=rmse(y, group_cv),
         shapiro_p=stats.shapiro(residual).pvalue,
         distinct_profiles=len(counts),
         substances_with_unique_profile=int(single.sum()),
