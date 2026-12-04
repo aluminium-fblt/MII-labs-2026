@@ -35,6 +35,20 @@ def _below_absolute_tolerance(above, norm, cutoff, scale, epsilon):
     return 2 * squared_sum * Fraction(scale) ** 2 < Fraction(epsilon)
 
 
+def _rescale_norm(norm, exponent):
+    try:
+        return math.ldexp(norm, exponent)
+    except OverflowError:
+        return math.inf
+
+
+def _record_norm(history, norm):
+    try:
+        history.append(norm)
+    except (AttributeError, TypeError, ValueError, OverflowError) as exc:
+        raise JacobiError("off_norm_history должен принимать числа методом append.") from exc
+
+
 def eigh(matrix, *, rtol=None, epsilon=None, max_rotations=None, off_norm_history=None):
     """Вернуть возрастающие собственные числа и ортонормированные столбцы V.
 
@@ -42,7 +56,8 @@ def eigh(matrix, *, rtol=None, epsilon=None, max_rotations=None, off_norm_histor
     половин матрицы. Вместо него можно задать относительный rtol (по умолчанию 1e-12).
     Исходный массив не меняется. При недостижении точности возбуждается JacobiError.
     В переданный список off_norm_history записывается внедиагональная норма
-    Фробениуса исходной матрицы и каждой следующей итерации.
+    Фробениуса исходной матрицы и каждой следующей итерации. Если сама
+    норма выходит за диапазон float64, в списке она представлена как inf.
     """
     try:
         raw = np.asarray(matrix)
@@ -79,33 +94,45 @@ def eigh(matrix, *, rtol=None, epsilon=None, max_rotations=None, off_norm_histor
         raise JacobiError("Лимит вращений должен быть неотрицательным целым.")
     vectors = np.eye(n)
     upper = np.triu_indices(n, 1)
-    if not np.any(a[upper]):
-        if off_norm_history is not None:
-            off_norm_history.append(0.0)
+    initial_upper = a[upper]
+    if off_norm_history is not None:
+        _record_norm(off_norm_history, math.hypot(*initial_upper, *initial_upper))
+    if not np.any(initial_upper):
         order = np.argsort(a.diagonal())
         return a.diagonal()[order], vectors[:, order]
     # Деление на степень двойки сохраняет мантиссу нормальных чисел.
     _, exponent = math.frexp(float(np.abs(a).max()))
-    scale = math.ldexp(1.0, exponent - 1)
+    scale_exponent = exponent - 1
+    scale = math.ldexp(1.0, scale_exponent)
     with np.errstate(under="ignore"):
         scaled = a / scale
-        if epsilon is not None and not np.array_equal(scaled * scale, a):
-            raise JacobiError("Масштабирование теряет точность элементов при абсолютном допуске.")
+        if (epsilon is not None or rtol < np.finfo(float).tiny) and not np.array_equal(
+            scaled * scale, a
+        ):
+            raise JacobiError("Масштабирование теряет точность элементов при заданном допуске.")
     a = scaled
     if epsilon is None:
-        cutoff = rtol * np.linalg.norm(a) / math.sqrt(2)
+        reference_norm = np.linalg.norm(a) / math.sqrt(2)
     else:
-        cutoff = (math.sqrt(epsilon) / math.sqrt(2)) / scale
+        cutoff = math.sqrt(epsilon) / math.sqrt(2)
     for step in range(int(max_rotations) + 1):
         above = a[upper]
-        # hypot.reduce сохраняет малые нормы, когда квадраты уже округляются в ноль.
-        off_norm = np.hypot.reduce(above, initial=0.0)
-        if off_norm_history is not None:
-            off_norm_history.append(float(off_norm) * math.sqrt(2) * scale)
+        k = np.argmax(np.abs(above))
+        pivot = above[k]
+        # У малых внедиагональных элементов свой масштаб, отличный от диагонали.
+        _, off_exponent = math.frexp(pivot)
+        with np.errstate(under="ignore"):
+            off_norm = math.hypot(*np.ldexp(above, -off_exponent))
+        physical_exponent = off_exponent + scale_exponent
+        if off_norm_history is not None and step:
+            _record_norm(
+                off_norm_history, _rescale_norm(off_norm * math.sqrt(2), physical_exponent)
+            )
         if epsilon is None:
-            reached = off_norm <= cutoff
+            reached = off_norm <= _rescale_norm(rtol, -off_exponent) * reference_norm
         else:
-            reached = _below_absolute_tolerance(above, off_norm, cutoff, scale, epsilon)
+            upper_norm = _rescale_norm(off_norm, physical_exponent)
+            reached = _below_absolute_tolerance(above, upper_norm, cutoff, scale, epsilon)
         if reached:
             order = np.argsort(a.diagonal())
             with np.errstate(over="ignore"):
@@ -115,9 +142,7 @@ def eigh(matrix, *, rtol=None, epsilon=None, max_rotations=None, off_norm_histor
             return values, vectors[:, order]
         if step == max_rotations:
             break
-        k = np.argmax(np.abs(above))
         p, q = upper[0][k], upper[1][k]
-        pivot = a[p, q]
         delta = (a[q, q] - a[p, p]) / 2
         # Рационализованный корень; при равных диагоналях допустим поворот на π/4.
         t = 1.0 if delta == 0 else pivot / (delta + math.copysign(math.hypot(delta, pivot), delta))

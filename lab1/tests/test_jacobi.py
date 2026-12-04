@@ -96,3 +96,31 @@ class JacobiTests(unittest.TestCase):
         self.assertGreater(2 * Fraction(float(pivot)) ** 2, Fraction(epsilon))
         with self.assertRaises(JacobiError):
             eigh(matrix, epsilon=epsilon, max_rotations=0)
+
+    def test_many_small_entries_still_count_towards_tolerance(self):
+        pivot = np.ldexp(1.0, -524)
+        matrix = np.full((6, 6), pivot)
+        np.fill_diagonal(matrix, np.ldexp(1.0, 550))
+        # После масштабирования каждый из 30 элементов равен минимуму subnormal.
+        for coefficient in (18, 30):
+            with self.subTest(coefficient=coefficient), self.assertRaises(JacobiError):
+                eigh(matrix, epsilon=coefficient * pivot**2, max_rotations=0)
+        norms = []
+        eigh(matrix, epsilon=31 * pivot**2, max_rotations=0, off_norm_history=norms)
+        self.assertAlmostEqual(norms[0] / pivot, np.sqrt(30))
+        unit = np.nextafter(0.0, 1.0)
+        with self.assertRaises(JacobiError):
+            eigh(matrix, rtol=2 * unit, max_rotations=0)
+        eigh(matrix, rtol=3 * unit, max_rotations=0)
+
+    def test_history_in_original_units_and_invalid_recorder(self):
+        norms = []
+        eigh([[1e308, 1e-200], [1e-200, 1e308]], off_norm_history=norms)
+        self.assertAlmostEqual(norms[0] / 1e-200, np.sqrt(2))
+        with self.assertRaises(JacobiError):
+            eigh([[1.0]], off_norm_history=())
+        largest = np.finfo(float).max
+        norms = []
+        values, _ = eigh([[0.0, largest], [largest, 0.0]], off_norm_history=norms)
+        np.testing.assert_array_equal(values, [-largest, largest])
+        self.assertEqual(norms, [np.inf, 0.0])

@@ -71,7 +71,7 @@ def predict(model, theta, x):
 def objective(model, theta, indices, penalty):
     theta = np.atleast_2d(theta)
     error = predict(model, theta, X[indices]) - Y[indices]
-    # Масштаб минибатча даёт несмещённую оценку полной SSE.
+    # Умножаем средний квадрат ошибки батча на число точек в полной выборке.
     return len(X) * np.mean(error**2, axis=1) + penalty * (theta[:, WEIGHTS[model]] ** 2).sum(
         axis=1
     )
